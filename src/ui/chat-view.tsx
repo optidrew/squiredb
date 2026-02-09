@@ -92,6 +92,24 @@ export function ChatView({ schema, toolContext, connectionName, connectionId }: 
                   content: `SQL\n${args.sql}`,
                 },
               ]);
+            } else if (name === "execute_mongo") {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "tool",
+                  toolName: name,
+                  content: `Mongo\n${JSON.stringify(args, null, 2)}`,
+                },
+              ]);
+            } else if (name === "execute_dynamo") {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "tool",
+                  toolName: name,
+                  content: `DynamoDB\n${JSON.stringify(args, null, 2)}`,
+                },
+              ]);
             } else if (name === "describe_table" && typeof args.table_name === "string") {
               setMessages((prev) => [
                 ...prev,
@@ -101,6 +119,15 @@ export function ChatView({ schema, toolContext, connectionName, connectionId }: 
                   content: `Table: ${args.table_name}`,
                 },
               ]);
+            } else if (name === "describe_collection" && typeof args.collection_name === "string") {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "tool",
+                  toolName: name,
+                  content: `Collection: ${args.collection_name}`,
+                },
+              ]);
             } else if (name === "list_tables") {
               setMessages((prev) => [
                 ...prev,
@@ -108,6 +135,15 @@ export function ChatView({ schema, toolContext, connectionName, connectionId }: 
                   role: "tool",
                   toolName: name,
                   content: "Listing tables...",
+                },
+              ]);
+            } else if (name === "list_collections") {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "tool",
+                  toolName: name,
+                  content: "Listing collections...",
                 },
               ]);
             } else if (name === "explain_query_plan" && typeof args.sql === "string") {
@@ -140,7 +176,7 @@ export function ChatView({ schema, toolContext, connectionName, connectionId }: 
             }
           },
           (name, result) => {
-            if (name === "execute_sql" && result && typeof result === "object" && "success" in (result as any)) {
+            if ((name === "execute_sql" || name === "execute_mongo" || name === "execute_dynamo") && result && typeof result === "object" && "success" in (result as any)) {
               const toolResult = result as { success: boolean; data?: { rows: Record<string, unknown>[] }; error?: string };
               if (toolResult.success && toolResult.data?.rows) {
                 setMessages((prev) => [

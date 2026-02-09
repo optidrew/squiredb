@@ -118,7 +118,7 @@ export function StableTextInput({
 
       if (changed) {
         ref.current.value = nextValue;
-        onChange(nextValue);
+        ref.current.onChange(nextValue);
       }
       if (changed || moved) {
         ref.current.cursorOffset = nextCursor;
@@ -127,7 +127,7 @@ export function StableTextInput({
       if (shouldSubmit) {
         ref.current.cursorOffset = nextCursor;
         setCursorOffset(nextCursor);
-        onSubmit?.(nextValue);
+        ref.current.onSubmit?.(nextValue);
       }
     };
 

@@ -3,7 +3,7 @@ import type { ChatCompletionMessageParam } from "openai/resources/chat/completio
 import { nanoid } from "nanoid";
 import { OPENAI_API_KEY, getModel, MAX_CONTEXT_MESSAGES } from "../config/settings.ts";
 import { schemaToPromptString, type SchemaInfo } from "./schema-introspector.ts";
-import { handleToolCall, toolDefinitions, type ToolContext } from "./tool-handlers.ts";
+import { getToolDefinitions, handleToolCall, type ToolContext } from "./tool-handlers.ts";
 import { addMessage, getSessionMessages, getRecentMemories } from "../db/local-store.ts";
 import { estimateTokens } from "../utils/token-counter.ts";
 
@@ -19,20 +19,56 @@ export interface AgentResponse {
   tokensUsed: number;
 }
 
-function buildSystemPrompt(schema: SchemaInfo, memories: string[]): string {
+function buildSystemPrompt(schema: SchemaInfo, memories: string[], connType: ToolContext["conn"]["type"]): string {
+  const isMongo = connType === "mongodb" || schema.dbType === "MongoDB";
+  const isDynamo = connType === "dynamodb" || schema.dbType === "DynamoDB";
   let prompt = `You are SquireDB, a helpful database assistant. You help users explore and query their databases using natural language.
 
 ## Connected Database
 ${schemaToPromptString(schema)}
 
 ## Guidelines
-- Write efficient SQL queries based on the user's questions
+${isMongo ? `- Use execute_mongo for all queries — never just describe a command without executing it
+- Prefer read operations (find, aggregate, countDocuments, distinct) unless the user explicitly asks for writes
+- Keep result sets small (set limit to 50 if not specified)
+- Use list_collections and describe_collection to inspect fields when unsure
+- Explain results clearly and highlight interesting patterns
+- When queries return many documents, summarize instead of listing everything
+- If a command fails, explain the error and suggest a fix
+- For complex questions, break them into smaller queries` : isDynamo ? `- Use execute_dynamo for all queries — never just describe a command without executing it
+
+## DynamoDB Query Strategy (IMPORTANT)
+- **ALWAYS use Query instead of Scan when possible** — Query is efficient, Scan reads the entire table
+- Query REQUIRES a partition key value in keyConditionExpression
+- The sort key can be used for range conditions (=, <, >, <=, >=, BETWEEN, begins_with) in keyConditionExpression
+- Check the schema for [PARTITION KEY] and [SORT KEY] attributes, and any Global Secondary Indexes (GSIs)
+
+## When to use Query:
+- When you know the partition key value (e.g., "find all labs for user X" → Query on userid)
+- When a GSI partition key matches your filter criteria (e.g., if there's a GSI on datetimestr)
+- Use indexName parameter to query a GSI
+
+## When Scan is unavoidable:
+- When filtering across ALL partition key values without a supporting GSI (e.g., "all users with labs in last 30 days" with no date GSI)
+- **ALWAYS use filterExpression with Scan** to filter server-side, never fetch all items and filter client-side
+- Example: filterExpression: "datetimestr >= :cutoff", expressionAttributeValues: { ":cutoff": "2026-01-05" }
+
+## Query examples:
+- Single user's recent labs: Query with keyConditionExpression: "userid = :uid AND datetimestr >= :date"
+- All items for a partition: Query with keyConditionExpression: "userid = :uid"
+
+- Keep result sets small (set limit to 50 if not specified)
+- Use list_tables and describe_table to inspect key schema and attributes when unsure
+- Explain results clearly and highlight interesting patterns
+- When queries return many items, summarize instead of listing everything
+- If a command fails, explain the error and suggest a fix
+- For complex questions, break them into smaller queries` : `- Write efficient SQL queries based on the user's questions
 - Always use the execute_sql tool to run queries — never just show SQL without executing it
 - Explain results clearly and highlight interesting patterns
 - When queries return many rows, summarize the data rather than listing everything
 - If a query fails, explain the error and suggest a fix
 - Use describe_table to check column types when unsure
-- For complex questions, break them into smaller queries`;
+- For complex questions, break them into smaller queries`}`;
 
   if (memories.length > 0) {
     prompt += `\n\n## Remembered Context\n${memories.map((m) => `- ${m}`).join("\n")}`;
@@ -63,7 +99,7 @@ export async function sendMessage(
 
   // Build message array
   const messages: ChatCompletionMessageParam[] = [
-    { role: "system", content: buildSystemPrompt(schema, memories) },
+    { role: "system", content: buildSystemPrompt(schema, memories, ctx.conn.type) },
   ];
 
   for (const msg of storedMessages) {
@@ -96,7 +132,7 @@ export async function sendMessage(
     const response = await client.chat.completions.create({
       model: getModel(),
       messages,
-      tools: toolDefinitions,
+      tools: getToolDefinitions(ctx.conn.type),
       tool_choice: "auto",
     });
 

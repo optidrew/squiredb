@@ -6,14 +6,20 @@ import { useSharedRawMode } from "./use-shared-raw-mode.ts";
 import SelectInput from "ink-select-input";
 
 export interface ConnectionFormData {
-  type: "postgres" | "mysql" | "sqlite";
+  type: "postgres" | "mysql" | "sqlite" | "mongodb" | "dynamodb";
   name: string;
   host: string;
   port: string;
   database: string;
   username: string;
   password: string;
+  connectionString: string;
   sqlitePath: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+  endpoint: string;
 }
 
 interface ConnectionFormProps {
@@ -23,17 +29,35 @@ interface ConnectionFormProps {
   testError?: string;
 }
 
-type Step = "type" | "name" | "host" | "port" | "database" | "username" | "password" | "sqlitePath" | "confirm";
+type Step =
+  | "type"
+  | "name"
+  | "host"
+  | "port"
+  | "database"
+  | "username"
+  | "password"
+  | "sqlitePath"
+  | "connectionString"
+  | "region"
+  | "accessKeyId"
+  | "secretAccessKey"
+  | "sessionToken"
+  | "endpoint"
+  | "confirm";
 
 const DB_TYPES = [
   { label: "PostgreSQL", value: "postgres" },
   { label: "MySQL", value: "mysql" },
   { label: "SQLite", value: "sqlite" },
+  { label: "MongoDB", value: "mongodb" },
+  { label: "DynamoDB", value: "dynamodb" },
 ];
 
 const DEFAULT_PORTS: Record<string, string> = {
   postgres: "5432",
   mysql: "3306",
+  mongodb: "27017",
 };
 
 export function ConnectionForm({ onSubmit, onBack, testing, testError }: ConnectionFormProps) {
@@ -46,7 +70,13 @@ export function ConnectionForm({ onSubmit, onBack, testing, testError }: Connect
     database: "",
     username: "",
     password: "",
+    connectionString: "",
     sqlitePath: "",
+    region: "us-east-1",
+    accessKeyId: "",
+    secretAccessKey: "",
+    sessionToken: "",
+    endpoint: "",
   });
 
   const onBackRef = useRef(onBack);
@@ -83,11 +113,19 @@ export function ConnectionForm({ onSubmit, onBack, testing, testError }: Connect
   const nextStep = () => {
     const steps: Step[] = form.type === "sqlite"
       ? ["type", "name", "sqlitePath", "confirm"]
-      : ["type", "name", "host", "port", "database", "username", "password", "confirm"];
+      : form.type === "mongodb"
+        ? ["type", "name", "connectionString", "host", "port", "database", "username", "password", "confirm"]
+        : form.type === "dynamodb"
+          ? ["type", "name", "region", "accessKeyId", "secretAccessKey", "sessionToken", "endpoint", "confirm"]
+        : ["type", "name", "host", "port", "database", "username", "password", "confirm"];
 
     const idx = steps.indexOf(step);
     if (idx < steps.length - 1) {
       const next = steps[idx + 1]!;
+      if (form.type === "mongodb" && step === "connectionString" && form.connectionString.trim()) {
+        setStep("confirm");
+        return;
+      }
       // Set default port when moving to port step
       if (next === "port" && !form.port) {
         setField("port", DEFAULT_PORTS[form.type] ?? "");
@@ -115,6 +153,10 @@ export function ConnectionForm({ onSubmit, onBack, testing, testError }: Connect
   }
 
   if (step === "confirm") {
+    const maskedAccessKeyId = form.accessKeyId
+      ? `${form.accessKeyId.slice(0, 4)}...${form.accessKeyId.slice(-4)}`
+      : "";
+
     return (
       <Box flexDirection="column" paddingX={2}>
         <Text bold>Connection Summary:</Text>
@@ -122,6 +164,15 @@ export function ConnectionForm({ onSubmit, onBack, testing, testError }: Connect
         <Text>  Type: {form.type}</Text>
         {form.type === "sqlite" ? (
           <Text>  Path: {form.sqlitePath}</Text>
+        ) : form.type === "mongodb" && form.connectionString.trim() ? (
+          <Text>  Connection String: {form.connectionString}</Text>
+        ) : form.type === "dynamodb" ? (
+          <>
+            <Text>  Region: {form.region}</Text>
+            <Text>  Access Key ID: {maskedAccessKeyId || "(not set)"}</Text>
+            {form.sessionToken.trim() ? <Text>  Session Token: (set)</Text> : null}
+            {form.endpoint.trim() ? <Text>  Endpoint: {form.endpoint}</Text> : null}
+          </>
         ) : (
           <>
             <Text>  Host: {form.host}:{form.port}</Text>
@@ -159,6 +210,15 @@ export function ConnectionForm({ onSubmit, onBack, testing, testError }: Connect
     username: { label: "Username", placeholder: form.type === "postgres" ? "postgres" : "root" },
     password: { label: "Password", placeholder: "", mask: true },
     sqlitePath: { label: "SQLite file path", placeholder: "/path/to/database.db" },
+    connectionString: {
+      label: "MongoDB connection string (optional)",
+      placeholder: "mongodb://user:pass@host:27017/db or mongodb+srv://...",
+    },
+    region: { label: "AWS region", placeholder: "us-east-1" },
+    accessKeyId: { label: "AWS access key ID", placeholder: "AKIA..." },
+    secretAccessKey: { label: "AWS secret access key", placeholder: "", mask: true },
+    sessionToken: { label: "AWS session token (optional)", placeholder: "", mask: true },
+    endpoint: { label: "DynamoDB endpoint (optional)", placeholder: "http://localhost:8000" },
   };
 
   const config = fieldConfig[step]!;

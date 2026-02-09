@@ -11,6 +11,7 @@ interface SchemaDisplayProps {
 }
 
 export function SchemaDisplay({ schema, onContinue }: SchemaDisplayProps) {
+  const itemLabel = schema.dbType === "MongoDB" ? "collection" : "table";
   const onContinueRef = useRef(onContinue);
   onContinueRef.current = onContinue;
 
@@ -43,7 +44,7 @@ export function SchemaDisplay({ schema, onContinue }: SchemaDisplayProps) {
       <Text bold color="cyan">
         Connected to {schema.dbName} ({schema.dbType})
       </Text>
-      <Text color="gray">{schema.tables.length} table{schema.tables.length !== 1 ? "s" : ""} found</Text>
+      <Text color="gray">{schema.tables.length} {itemLabel}{schema.tables.length !== 1 ? "s" : ""} found</Text>
       <Box marginY={1}>
         <Text>{formatSchemaOverview(schema)}</Text>
       </Box>

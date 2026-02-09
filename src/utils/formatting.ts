@@ -3,7 +3,7 @@ import type { SchemaInfo } from "../core/schema-introspector.ts";
 
 export function formatSchemaOverview(schema: SchemaInfo): string {
   const table = new Table({
-    head: ["Table", "Columns", "Primary Key"],
+    head: [schema.dbType === "MongoDB" ? "Collection" : "Table", "Columns", "Primary Key"],
     style: { head: ["cyan"] },
   });
 

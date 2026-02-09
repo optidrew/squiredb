@@ -17,21 +17,111 @@ export function getLocalDb(): Database {
 }
 
 function migrate(db: Database) {
-  db.run(`
-    CREATE TABLE IF NOT EXISTS connections (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      type TEXT NOT NULL CHECK(type IN ('postgres','mysql','sqlite')),
-      host TEXT,
-      port INTEGER,
-      database_name TEXT,
-      username TEXT,
-      encrypted_password TEXT,
-      sqlite_path TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      last_connected_at TEXT
-    )
-  `);
+  const existing = db.query("SELECT sql FROM sqlite_master WHERE type='table' AND name='connections'").get() as { sql: string } | null;
+
+  if (!existing) {
+    db.run(`
+      CREATE TABLE IF NOT EXISTS connections (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('postgres','mysql','sqlite','mongodb','dynamodb')),
+        host TEXT,
+        port INTEGER,
+        database_name TEXT,
+        username TEXT,
+        encrypted_password TEXT,
+        encrypted_connection_string TEXT,
+        sqlite_path TEXT,
+        region TEXT,
+        access_key_id TEXT,
+        encrypted_secret_access_key TEXT,
+        encrypted_session_token TEXT,
+        endpoint TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        last_connected_at TEXT
+      )
+    `);
+  } else {
+    const hasDynamo = existing.sql.includes("'dynamodb'");
+    if (!hasDynamo) {
+      const columns = db.query("PRAGMA table_info('connections')").all() as Array<{ name: string }>;
+      const hasConnString = columns.some((col) => col.name === "encrypted_connection_string");
+      const connStringSelect = hasConnString ? "encrypted_connection_string" : "NULL as encrypted_connection_string";
+
+      db.run("PRAGMA foreign_keys = OFF");
+      db.run("BEGIN");
+      try {
+        db.run("DROP TABLE IF EXISTS connections_new");
+        db.run(`
+          CREATE TABLE connections_new (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('postgres','mysql','sqlite','mongodb','dynamodb')),
+            host TEXT,
+            port INTEGER,
+            database_name TEXT,
+            username TEXT,
+            encrypted_password TEXT,
+            encrypted_connection_string TEXT,
+            sqlite_path TEXT,
+            region TEXT,
+            access_key_id TEXT,
+            encrypted_secret_access_key TEXT,
+            encrypted_session_token TEXT,
+            endpoint TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            last_connected_at TEXT
+          )
+        `);
+        db.run(`
+          INSERT INTO connections_new (
+            id, name, type, host, port, database_name, username, encrypted_password, encrypted_connection_string,
+            sqlite_path, region, access_key_id, encrypted_secret_access_key, encrypted_session_token, endpoint,
+            created_at, last_connected_at
+          )
+          SELECT
+            id, name, type, host, port, database_name, username, encrypted_password, ${connStringSelect},
+            sqlite_path, NULL as region, NULL as access_key_id, NULL as encrypted_secret_access_key, NULL as encrypted_session_token, NULL as endpoint,
+            created_at, last_connected_at
+          FROM connections
+        `);
+        db.run("DROP TABLE connections");
+        db.run("ALTER TABLE connections_new RENAME TO connections");
+        db.run("COMMIT");
+      } catch (err) {
+        db.run("ROLLBACK");
+        throw err;
+      } finally {
+        db.run("PRAGMA foreign_keys = ON");
+      }
+    } else {
+      const columns = db.query("PRAGMA table_info('connections')").all() as Array<{ name: string }>;
+      const hasConnString = columns.some((col) => col.name === "encrypted_connection_string");
+      if (!hasConnString) {
+        db.run("ALTER TABLE connections ADD COLUMN encrypted_connection_string TEXT");
+      }
+      const hasRegion = columns.some((col) => col.name === "region");
+      if (!hasRegion) {
+        db.run("ALTER TABLE connections ADD COLUMN region TEXT");
+      }
+      const hasAccessKeyId = columns.some((col) => col.name === "access_key_id");
+      if (!hasAccessKeyId) {
+        db.run("ALTER TABLE connections ADD COLUMN access_key_id TEXT");
+      }
+      const hasSecretAccessKey = columns.some((col) => col.name === "encrypted_secret_access_key");
+      if (!hasSecretAccessKey) {
+        db.run("ALTER TABLE connections ADD COLUMN encrypted_secret_access_key TEXT");
+      }
+      const hasSessionToken = columns.some((col) => col.name === "encrypted_session_token");
+      if (!hasSessionToken) {
+        db.run("ALTER TABLE connections ADD COLUMN encrypted_session_token TEXT");
+      }
+      const hasEndpoint = columns.some((col) => col.name === "endpoint");
+      if (!hasEndpoint) {
+        db.run("ALTER TABLE connections ADD COLUMN endpoint TEXT");
+      }
+    }
+  }
 
   db.run(`
     CREATE TABLE IF NOT EXISTS sessions (
@@ -103,13 +193,19 @@ function migrate(db: Database) {
 export interface SavedConnection {
   id: string;
   name: string;
-  type: "postgres" | "mysql" | "sqlite";
+  type: "postgres" | "mysql" | "sqlite" | "mongodb" | "dynamodb";
   host?: string;
   port?: number;
   database_name?: string;
   username?: string;
   encrypted_password?: string;
+  encrypted_connection_string?: string;
   sqlite_path?: string;
+  region?: string;
+  access_key_id?: string;
+  encrypted_secret_access_key?: string;
+  encrypted_session_token?: string;
+  endpoint?: string;
   created_at: string;
   last_connected_at: string | null;
 }
@@ -117,20 +213,47 @@ export interface SavedConnection {
 export async function saveConnection(conn: {
   id: string;
   name: string;
-  type: "postgres" | "mysql" | "sqlite";
+  type: "postgres" | "mysql" | "sqlite" | "mongodb" | "dynamodb";
   host?: string;
   port?: number;
   database_name?: string;
   username?: string;
   password?: string;
+  connection_string?: string;
   sqlite_path?: string;
+  region?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+  session_token?: string;
+  endpoint?: string;
 }): Promise<void> {
   const db = getLocalDb();
   const encPassword = conn.password ? await encrypt(conn.password) : null;
+  const encConnectionString = conn.connection_string ? await encrypt(conn.connection_string) : null;
+  const encSecretAccessKey = conn.secret_access_key ? await encrypt(conn.secret_access_key) : null;
+  const encSessionToken = conn.session_token ? await encrypt(conn.session_token) : null;
   db.run(
-    `INSERT OR REPLACE INTO connections (id, name, type, host, port, database_name, username, encrypted_password, sqlite_path)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [conn.id, conn.name, conn.type, conn.host ?? null, conn.port ?? null, conn.database_name ?? null, conn.username ?? null, encPassword, conn.sqlite_path ?? null],
+    `INSERT OR REPLACE INTO connections (
+      id, name, type, host, port, database_name, username, encrypted_password, encrypted_connection_string, sqlite_path,
+      region, access_key_id, encrypted_secret_access_key, encrypted_session_token, endpoint
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      conn.id,
+      conn.name,
+      conn.type,
+      conn.host ?? null,
+      conn.port ?? null,
+      conn.database_name ?? null,
+      conn.username ?? null,
+      encPassword,
+      encConnectionString,
+      conn.sqlite_path ?? null,
+      conn.region ?? null,
+      conn.access_key_id ?? null,
+      encSecretAccessKey,
+      encSessionToken,
+      conn.endpoint ?? null,
+    ],
   );
 }
 
@@ -139,11 +262,31 @@ export function listConnections(): SavedConnection[] {
   return db.query("SELECT * FROM connections ORDER BY last_connected_at DESC NULLS LAST, created_at DESC").all() as SavedConnection[];
 }
 
-export async function getConnectionPassword(connId: string): Promise<string | null> {
+export async function getConnectionSecrets(connId: string): Promise<{
+  password: string | null;
+  connectionString: string | null;
+  secretAccessKey: string | null;
+  sessionToken: string | null;
+}> {
   const db = getLocalDb();
-  const row = db.query("SELECT encrypted_password FROM connections WHERE id = ?").get(connId) as { encrypted_password: string | null } | null;
-  if (!row?.encrypted_password) return null;
-  return decrypt(row.encrypted_password);
+  const row = db.query(
+    "SELECT encrypted_password, encrypted_connection_string, encrypted_secret_access_key, encrypted_session_token FROM connections WHERE id = ?",
+  ).get(connId) as {
+    encrypted_password: string | null;
+    encrypted_connection_string: string | null;
+    encrypted_secret_access_key: string | null;
+    encrypted_session_token: string | null;
+  } | null;
+  const password = row?.encrypted_password ? await decrypt(row.encrypted_password) : null;
+  const connectionString = row?.encrypted_connection_string ? await decrypt(row.encrypted_connection_string) : null;
+  const secretAccessKey = row?.encrypted_secret_access_key ? await decrypt(row.encrypted_secret_access_key) : null;
+  const sessionToken = row?.encrypted_session_token ? await decrypt(row.encrypted_session_token) : null;
+  return { password, connectionString, secretAccessKey, sessionToken };
+}
+
+export async function getConnectionPassword(connId: string): Promise<string | null> {
+  const secrets = await getConnectionSecrets(connId);
+  return secrets.password;
 }
 
 export function touchConnection(connId: string): void {

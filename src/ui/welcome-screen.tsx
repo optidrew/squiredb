@@ -7,6 +7,7 @@ interface WelcomeScreenProps {
   connections: SavedConnection[];
   onNewConnection: () => void;
   onSelectConnection: (conn: SavedConnection) => void;
+  error?: string;
 }
 
 const BANNER = `
@@ -17,7 +18,7 @@ const BANNER = `
          |_|
 `;
 
-export function WelcomeScreen({ connections, onNewConnection, onSelectConnection }: WelcomeScreenProps) {
+export function WelcomeScreen({ connections, onNewConnection, onSelectConnection, error }: WelcomeScreenProps) {
   const items = [
     { label: "New Connection", value: "new" },
     ...connections.slice(0, 5).map((c) => ({
@@ -40,6 +41,11 @@ export function WelcomeScreen({ connections, onNewConnection, onSelectConnection
       <Text color="cyan">{BANNER}</Text>
       <Text color="gray">Natural language database assistant</Text>
       <Box marginY={1} />
+      {error && (
+        <Box marginBottom={1}>
+          <Text color="red">Connection failed: {error}</Text>
+        </Box>
+      )}
       <Text bold>Select a connection:</Text>
       <Box marginTop={1}>
         <SelectInput items={items} onSelect={handleSelect} />

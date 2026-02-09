@@ -9,7 +9,7 @@ import { ChatView } from "./ui/chat-view.tsx";
 import {
   listConnections,
   saveConnection,
-  getConnectionPassword,
+  getConnectionSecrets,
   touchConnection,
   createSession,
   type SavedConnection,
@@ -20,6 +20,36 @@ import type { ToolContext } from "./core/tool-handlers.ts";
 import { OPENAI_API_KEY } from "./config/settings.ts";
 
 type AppState = "welcome" | "new-connection" | "connecting" | "schema" | "chat";
+
+function resolveDbName(config: ConnectionConfig): string {
+  if (config.type === "sqlite") {
+    return config.sqlitePath ?? "database";
+  }
+  if (config.type === "mongodb") {
+    if (config.database) return config.database;
+    if (config.connectionString) {
+      try {
+        const parsed = new URL(
+          config.connectionString
+            .replace("mongodb://", "http://")
+            .replace("mongodb+srv://", "https://"),
+        );
+        const path = parsed.pathname.replace(/^\//, "");
+        if (path) return path;
+      } catch {
+        // ignore parse errors
+      }
+    }
+    return "test";
+  }
+  if (config.type === "postgres") {
+    return config.database ?? "postgres";
+  }
+  if (config.type === "dynamodb") {
+    return config.region ?? "us-east-1";
+  }
+  return config.database ?? "database";
+}
 
 export function App() {
   const { exit } = useApp();
@@ -37,12 +67,12 @@ export function App() {
   }, []);
 
   const doConnect = useCallback(
-    async (config: ConnectionConfig, connId: string, name: string) => {
+    async (config: ConnectionConfig, connId: string, name: string, failToWelcome = false) => {
       setState("connecting");
       setConnectError("");
       try {
         const conn = await createConnection(config);
-        const dbName = config.database ?? config.sqlitePath ?? "database";
+        const dbName = resolveDbName(config);
         const schemaInfo = await introspectSchema(conn, dbName);
 
         touchConnection(connId);
@@ -58,29 +88,51 @@ export function App() {
         setState("schema");
       } catch (err: any) {
         setConnectError(err.message);
-        setState("new-connection");
+        if (failToWelcome) {
+          // Re-fetch connections in case the local DB changed
+          setConnections(listConnections());
+          setState("welcome");
+        } else {
+          setState("new-connection");
+        }
       }
     },
     [],
   );
 
   const handleNewConnection = useCallback(() => {
+    setConnectError("");
     setState("new-connection");
   }, []);
 
   const handleSelectSaved = useCallback(
     async (saved: SavedConnection) => {
-      const password = await getConnectionPassword(saved.id);
+      // Verify connection still exists in local DB
+      const currentConnections = listConnections();
+      const exists = currentConnections.some(c => c.id === saved.id);
+      if (!exists) {
+        setConnectError("Connection no longer exists. It may have been deleted.");
+        setConnections(currentConnections);
+        return;
+      }
+
+      const secrets = await getConnectionSecrets(saved.id);
       const config: ConnectionConfig = {
         type: saved.type,
         host: saved.host ?? undefined,
         port: saved.port ?? undefined,
         database: saved.database_name ?? undefined,
         username: saved.username ?? undefined,
-        password: password ?? undefined,
+        password: secrets.password ?? undefined,
+        connectionString: secrets.connectionString ?? undefined,
         sqlitePath: saved.sqlite_path ?? undefined,
+        region: saved.region ?? undefined,
+        accessKeyId: saved.access_key_id ?? undefined,
+        secretAccessKey: secrets.secretAccessKey ?? undefined,
+        sessionToken: secrets.sessionToken ?? undefined,
+        endpoint: saved.endpoint ?? undefined,
       };
-      doConnect(config, saved.id, saved.name);
+      doConnect(config, saved.id, saved.name, true);
     },
     [doConnect],
   );
@@ -88,27 +140,46 @@ export function App() {
   const handleFormSubmit = useCallback(
     async (data: ConnectionFormData) => {
       const connId = nanoid();
-      const config: ConnectionConfig = {
-        type: data.type,
-        host: data.host || undefined,
-        port: data.port ? parseInt(data.port, 10) : undefined,
-        database: data.database || undefined,
-        username: data.username || undefined,
-        password: data.password || undefined,
-        sqlitePath: data.sqlitePath || undefined,
-      };
+      const connectionString = data.connectionString.trim();
+      const useConnectionString = data.type === "mongodb" && connectionString.length > 0;
+      const isDynamo = data.type === "dynamodb";
+      const config: ConnectionConfig = data.type === "dynamodb"
+        ? {
+          type: data.type,
+          region: data.region.trim() || undefined,
+          accessKeyId: data.accessKeyId.trim() || undefined,
+          secretAccessKey: data.secretAccessKey.trim() || undefined,
+          sessionToken: data.sessionToken.trim() || undefined,
+          endpoint: data.endpoint.trim() || undefined,
+        }
+        : {
+          type: data.type,
+          host: useConnectionString ? undefined : (data.host || undefined),
+          port: useConnectionString ? undefined : (data.port ? parseInt(data.port, 10) : undefined),
+          database: useConnectionString ? undefined : (data.database || undefined),
+          username: useConnectionString ? undefined : (data.username || undefined),
+          password: useConnectionString ? undefined : (data.password || undefined),
+          connectionString: connectionString || undefined,
+          sqlitePath: data.sqlitePath || undefined,
+        };
 
       // Save the connection
       await saveConnection({
         id: connId,
         name: data.name || `${data.type}-${connId.substring(0, 6)}`,
         type: data.type,
-        host: data.host || undefined,
-        port: data.port ? parseInt(data.port, 10) : undefined,
-        database_name: data.database || undefined,
-        username: data.username || undefined,
-        password: data.password || undefined,
-        sqlite_path: data.sqlitePath || undefined,
+        host: isDynamo || useConnectionString ? undefined : (data.host || undefined),
+        port: isDynamo || useConnectionString ? undefined : (data.port ? parseInt(data.port, 10) : undefined),
+        database_name: isDynamo || useConnectionString ? undefined : (data.database || undefined),
+        username: isDynamo || useConnectionString ? undefined : (data.username || undefined),
+        password: isDynamo || useConnectionString ? undefined : (data.password || undefined),
+        connection_string: isDynamo ? undefined : (connectionString || undefined),
+        sqlite_path: isDynamo ? undefined : (data.sqlitePath || undefined),
+        region: isDynamo ? (data.region.trim() || undefined) : undefined,
+        access_key_id: isDynamo ? (data.accessKeyId.trim() || undefined) : undefined,
+        secret_access_key: isDynamo ? (data.secretAccessKey.trim() || undefined) : undefined,
+        session_token: isDynamo ? (data.sessionToken.trim() || undefined) : undefined,
+        endpoint: isDynamo ? (data.endpoint.trim() || undefined) : undefined,
       });
 
       doConnect(config, connId, data.name || data.type);
@@ -140,6 +211,7 @@ export function App() {
           connections={connections}
           onNewConnection={handleNewConnection}
           onSelectConnection={handleSelectSaved}
+          error={connectError}
         />
       );
 
